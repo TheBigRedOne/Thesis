@@ -235,70 +235,14 @@ Metrics are computed for each hand-off, considering the window from 2~s before r
 \subsection{Overall throughput.}
 The overall throughput could provide a clear view of the state of communication between the consumer and the producer.
 
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/baseline_throughput_timeseries.pdf}
-    \caption{Baseline Throughput}
-    \label{fig:baseline_throughput_timeseries}
-\end{figure}
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/solution_throughput_timeseries.pdf}
-    \caption{Solution Throughput}
-    \label{fig:solution_throughput_timeseries}
-\end{figure}
-
 \subsection{Service disruption time.}
 We report per-handoff disruption times as a bar plot (baseline vs OptoFlood, side-by-side). We also report the median and the 90th percentile in all handoffs. This shows how quickly communication resumes after reattachment.
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/baseline_disruption_times.pdf}
-    \caption{Baseline Disruption Times}
-    \label{fig:baseline_disruption_times}
-\end{figure}
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/solution_disruption_times.pdf}
-    \caption{Solution Disruption Times}
-    \label{fig:solution_disruption_times}
-\end{figure}
 
 \textbf{Unmet-Interest ratio.}
 We computed the ratio within the analysis window for each handoff and showed a paired comparison (baseline vs OptoFlood). We also give the steady-state ratio outside the window as a reference. A lower ratio under OptoFlood indicates that pending Interests around the hand-off are satisfied with fewer retransmissions.
 
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/baseline_loss_comparison.pdf}
-    \caption{Baseline Loss Comparison}
-    \label{fig:baseline_loss_comparison}
-\end{figure}
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/solution_loss_comparison.pdf}
-    \caption{Solution Loss Comparison}
-    \label{fig:solution_loss_comparison}
-\end{figure}
-
 \subsection{Flooding overhead and scope.}
 We plotted the time series of flooded packets per second during the window and gave a small table with the observed hop span (min and max \textit{HopLimit} seen). We check that the configured hop limit is respected and that the flooding stays within the configured bound.
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/baseline_overhead_timeseries.pdf}
-    \caption{Baseline Overhead Timeseries}
-    \label{fig:baseline_overhead_timeseries}
-\end{figure}
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/solution_overhead_timeseries.pdf}
-    \caption{Solution Overhead Timeseries}
-    \label{fig:solution_overhead_timeseries}
-\end{figure}
 
 Together, these results demonstrate that mobility introduces a clear disruption under baseline NDN, while OptoFlood reduces the disruption time and unmet requests with bounded, localised flooding.
 
