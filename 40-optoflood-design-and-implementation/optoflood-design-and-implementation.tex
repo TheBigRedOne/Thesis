@@ -1,4 +1,4 @@
-\chapter{OptoFlood}
+\chapter{OptoFlood: Design and Implementation}
 \label{c:optoflood}
 
 This chapter presents the design of \emph{OptoFlood}, a data-plane mechanism that restores producer reachability under micro-mobility by building a short-lived bidirectional path using controllable flooding.
@@ -115,7 +115,7 @@ For Interests, OptoFlood adds a TFIB-assisted path selection step \emph{before} 
 
 \begin{enumerate}
   \item If TFIB has a matching entry for the Interest name prefix, forward the Interest to the TFIB face.
-  \item If TFIB points back to the ingress face (a potential loop symptom) and the Interest does not carry a hop limit, the forwarder may generate a new Nonce copy and proceed with flooding (Section~\ref{sec:optoflood:forwarding:interest-flood}) to escape the loop.
+  \item If TFIB points back to the ingress face (a potential loop symptom) and the Interest does not carry a hop limit, the forwarder may generate a new Nonce copy and proceed with flooding to escape the loop.
   \item Otherwise, proceed with the baseline strategy (e.g., FIB-based forwarding) if possible.
 \end{enumerate}
 
@@ -207,7 +207,7 @@ The network follows a classic three-layer mobile architecture representative of 
 
 \begin{figure}
     \centering
-    \includegraphics[width=1\linewidth]{40-OptoFlood/Topology.pdf}
+    \includegraphics[width=1\linewidth]{40-optoflood-design-and-implementation/Topology.pdf}
     \caption{Experiment Topology}
     \label{exp_topo}
 \end{figure}
@@ -251,4 +251,4 @@ Together, these results demonstrate that mobility introduces a clear disruption 
 \section{Summary}
 \label{sec:optoflood:summary}
 
-OptoFlood augments NDN forwarding with (i) mobility markings on Data, (ii) a short-lived TFIB learnt from mobility-marked traffic, and (iii) bounded, trigger-based Interest flooding as a fallback when normal forwarding fails. The resulting mechanism establishes a temporary bidirectional path after handover while keeping flooding local and self-limiting. The next chapter builds on this foundation by describing how OptoFlood interacts with routing acceleration mechanisms and control-plane integration.
+OptoFlood augments NDN forwarding with (i) mobility markings on Data, (ii) a short-lived TFIB learnt from mobility-marked traffic, and (iii) bounded, trigger-based Interest flooding as a fallback when normal forwarding fails. The resulting mechanism establishes a temporary bidirectional path after handover while keeping flooding local and self-limiting. Chapter~\ref{c:performance_evaluation} evaluates the performance of this design.

@@ -26,12 +26,12 @@ DISSERTATION_SOURCES := \
 	IEEEtran.bst \
 	bibliography/dissertation.bib \
 	10-introduction/introduction.tex \
-	20-Background/background.tex \
-	30-Problem\ Statement\ and\ Related\ Work/problem.tex \
-	40-OptoFlood/optoflood.tex \
-	50-Routing\ Accelaration/routing_acceleration.tex \
-	60-Evaluation\ in\ Realistic\ Video\ Scenario/impact_on_user_experience.tex \
-	70-Conclusion\ and\ Future\ Work/conclusion.tex \
+	20-background-and-related-work/background-and-related-work.tex \
+	30-problem-and-baseline/problem-and-baseline.tex \
+	40-optoflood-design-and-implementation/optoflood-design-and-implementation.tex \
+	50-optoflood-performance-evaluation/performance-evaluation.tex \
+	60-comparative-evaluation/comparative-evaluation.tex \
+	70-conclusions-and-future-work/conclusions.tex \
 	AA-appendix/appendix.tex \
 	figures/NDN_Structure.pdf \
 	figures/NDN_Packets_Processing_Flow.pdf \
@@ -39,7 +39,7 @@ DISSERTATION_SOURCES := \
 	figures/NDN_Producer_Mobility_Problem.pdf \
 	figures/NDN_Producer_Mobility_Problem_Solution.pdf \
 	figures/Interest_Flooding.pdf \
-	40-OptoFlood/Topology.pdf \
+	40-optoflood-design-and-implementation/Topology.pdf \
 	build/flooding-root.tex
 
 .PHONY: all thesis flooding-checkout clean ch01 chAA
