@@ -10,9 +10,11 @@ FLOODING_URL := https://github.com/TheBigRedOne/flooding.git
 FLOODING_REV := 33dede41776305077b0fc49ef7e0b13d1e5ed94e
 
 # Paths are relative to FLOODING_DIR. Add a line when a chapter includes that
-# existing flooding PDF, for example:
-# THESIS_FLOODING_FIGURES += results/solution_service_recovery_time.pdf
-THESIS_FLOODING_FIGURES :=
+# existing flooding PDF.
+THESIS_FLOODING_FIGURES := \
+	results/baseline_service_recovery_time.pdf \
+	results/baseline_content_loss_fraction.pdf \
+	results/baseline_nlsr_control_rate.pdf
 
 FLOODING_FIGURE_PATHS := $(addprefix $(FLOODING_DIR)/,$(THESIS_FLOODING_FIGURES))
 

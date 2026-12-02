@@ -1,134 +1,173 @@
 \chapter{Producer Mobility Problem and Baseline Characterisation}
 \label{c:problem}
 
-This chapter formalises the producer mobility problem studied in this thesis. We first define the network and mobility model and then state the baseline behaviour that causes long service disruption under producer movement. Finally, we specify the evaluation goals and metrics used throughout the remainder of the dissertation.
+This chapter characterises producer mobility under native NDN forwarding and NLSR routing. It defines the scope of the study, explains how a hand-off disrupts forwarding and how routing convergence restores it, and reports the G0--G4 baseline that motivates the design in Chapter~\ref{c:optoflood}.
 
 %==============================================================================
 
-\section{System Model}
+\section{System and Mobility Model}
 \label{sec:problem:system_model}
 
-We consider an NDN network consisting of a set of routers interconnected by point-to-point links. Consumers issue \emph{Interests} for named content and receive \emph{Data} packets on the reverse path created by PIT state. Routers forward Interests using the forwarding information base (FIB), and route computation is provided by a routing protocol (in our baseline, a link-state control plane).
+The study considers producers that change their network attachment while continuing to serve content under a stable name prefix. A mobility event occurs when a producer detaches from one access router and attaches to another. Consumers continue to request that named content, so the network must make the producer's new location reachable for an ongoing exchange.
 
-\begin{itemize}
-    \item \textbf{Producer mobility.} A \emph{producer} serves a name prefix (e.g., a live stream prefix) and may move between attachment points (edge routers). A \emph{mobility event} occurs when the producer detaches from one access router and reattaches to another, potentially changing the forwarding path from consumers to the producer.
-    \item \textbf{Micro-mobility scope.} The primary scope of this thesis is \emph{intra-domain} producer mobility (micro-mobility), where the producer remains within the same administrative domain and the naming scheme stays stable. Consumers are assumed to continue to request the same name prefix across mobility events.
-    \item \textbf{Traffic pattern.} We focus on continuous delivery workloads (e.g., live streaming or repetitive chunk retrieval) where consumers generate Interests at a steady pace and the producer responds with a steady stream of Data. This traffic pattern stresses continuity: even short disruptions can lead to visible degradation at the application layer.
-\end{itemize}
+The scope is intra-domain producer micro-mobility. The producer remains inside one administrative domain, and the routers of that domain provide both hop-by-hop forwarding and link-state routing. Chapter~\ref{c:background} describes the Content Store, Pending Interest Table (PIT) and Forwarding Information Base (FIB). The discussion below is concerned with how a hand-off leaves that state inconsistent with the producer's attachment. Consumer mobility, in which a receiver begins requesting from a new attachment, is outside the experiments reported here.
 
-%==============================================================================
+The workload is an ongoing, delay-sensitive live-media stream. The producer continues to generate the stream while it moves, and consumers issue Interest packets throughout the movement. A short interruption therefore appears as missing content, which is why the evaluation measures each hand-off as well as the eventual restoration of a route.
 
-\section{Baseline Mobility Behaviours in NDN}
-\label{sec:problem:baseline}
-
-Producer mobility is challenging in NDN because forwarding correctness depends on a consistent mapping between name prefixes and next hops. When the producer changes attachment point, the FIB entries that previously guided Interests towards the old location can become stale. During the interval before the control plane converges to the new best path, Interests may be forwarded toward the old attachment point and fail, resulting in missing Data and repeated retransmissions.
-
-In a link-state control plane, convergence requires (i) neighbour / adjacency change detection, (ii) dissemination of updated routing advertisements, and (iii) recomputation and installation of new routes. These steps are periodic and timer-driven in practice, so convergence can be substantially slower than the underlying data plane forwarding timescale. Consequently, \emph{service disruption after producer movement is dominated by a routing convergence delay rather than a packet transmission delay}.
+The baseline in Section~\ref{sec:problem:baseline_methodology} uses one producer and one consumer. Chapter~\ref{c:performance_evaluation} examines the same form of producer movement with multiple consumers and multiple producers.
 
 %==============================================================================
 
-\section{Problem statement}
-\label{sec:problem:problem_statement}
+\section{Producer Mobility and Forwarding Disruption}
+\label{sec:problem:forwarding_disruption}
 
-We study the following problem.
+A hand-off can leave forwarding state that no longer matches the producer's attachment, and two distinct failures can then arise. Stale FIB entries may continue to direct newly issued Interest packets towards the producer's previous attachment until updated forwarding state becomes available.
 
-\begin{quote}
-    \textbf{Producer mobility continuity problem.} Given a producer that changes its attachment point within a domain, how can the network maintain (or rapidly restore) Interest--Data exchange for ongoing consumers \emph{without waiting for global routing convergence}, while keeping overhead and safety risks bounded?
-\end{quote}
+Interest packets that were forwarded before the movement leave PIT state along the pre-movement path. Data packets generated in response to those Interest packets enter the network at the new attachment. Delivery of such a Data packet follows the reverse path recorded in the PIT. When the new attachment does not already lie on that reverse path, the Data packet has no matching PIT state on which to return to the consumers.
 
-This problem has three coupled aspects:
-
-\begin{enumerate}
-  \item \textbf{Continuity:} minimise the disruption perceived by applications (outage time, loss, and instability).
-  \item \textbf{Efficiency:} limit additional traffic and state induced by any fast-recovery mechanism.
-  \item \textbf{Safety:} ensure that the recovery mechanism cannot be trivially abused to cause persistent flooding, routing corruption, or unbounded state growth.
-\end{enumerate}
+For an ongoing stream, these failures can leave content frames missing at the consumer. Newly issued Interest packets can remain unsatisfied while they follow stale FIB state. Data packets generated for pre-movement Interest packets can fail to complete the reverse path even though the producer has emitted them. The effect depends on the attachment change and on the forwarding state still present in the network.
 
 \begin{figure}
     \centering
     \includegraphics[width=1\linewidth]{figures/NDN_Producer_Mobility_Problem.pdf}
-    \caption{NDN Producer Mobility Problem}
+    \caption{Producer mobility leaves Interest packets on the forwarding state of the previous attachment, while Data packets enter at the new attachment.}
     \label{fig:NDN_Producer_Mobility_Problem}
 \end{figure}
 
-%==============================================================================
-
-\section{Assumptions and Design constraints}
-\label{sec:problem:assumptions_and_design_constraints}
-
-The evaluation and the mechanisms discussed later in this thesis adopt the following constraints, grounded in the behaviour of our prototype system:
-
-\begin{itemize}
-  \item \textbf{Point-to-point forwarding scope.} Flooding-based recovery, if used, is restricted to point-to-point faces and excludes local/control faces to avoid accidental amplification through local-only channels.
-  \item \textbf{Bounded flooding radius.} Any opportunistic broadcast-like forwarding must be constrained by hop limits. In our prototype, Interest flooding uses the native HopLimit field with a small default (e.g., 3) and decrements per hop. 
-  \item \textbf{Temporary forwarding state.} Fast recovery may rely on short-lived forwarding hints/state (e.g., a temporary FIB) that expires quickly (second-scale) and is refreshed only when used, preventing indefinite persistence. Our prototype uses a temporary FIB (TFIB) with an idle expiry on the order of 5 \,s and a sliding refresh on use. 
-  \item \textbf{Trigger conditions.} Recovery actions should be invoked only when the normal forwarding path is absent or clearly failing. In our prototype, Interest flooding is triggered when there is no usable next hop or upon receiving a \texttt{NO\_ROUTE} NACK, and then suppressed by short-term per-node de-duplication. 
-\end{itemize}
-
-These constraints intentionally bias the solution space toward mechanisms that are local, bounded, and fail-safe by construction.
+During the same interval, NLSR has to detect the new adjacency and install forwarding state that the routers will use. Section~\ref{sec:problem:routing_convergence} describes that control-plane sequence.
 
 %==============================================================================
 
-\section{Evaluation Goals}
-\label{sec:problem:evaluation_goals}
+\section{Routing Convergence after Producer Movement}
+\label{sec:problem:routing_convergence}
 
-The thesis evaluates mechanisms against the following goals:
+NLSR restores a route through a sequence of control-plane steps. Routers verify configured neighbours with Hello exchanges. The Hello interval sets the period of that verification. When verification changes the adjacency state, NLSR schedules construction of an updated adjacency link-state advertisement (Adj-LSA). The Adj-LSA build delay holds that construction so that adjacency changes occurring close together can be collected into one advertisement. Name-prefix reachability is carried by separate Name-LSAs. Received advertisements are validated and installed in the local link-state database, from which NLSR calculates routes and updates the FIB \cite{hoque:2013:nlsr}.
 
-\begin{enumerate}
-  \item \textbf{Rapid restoration:} restore stable Interest--Data exchange shortly after a mobility event, ideally on the order of data-plane RTTs rather than control-plane convergence time.
-  \item \textbf{High reliability during transition:} Keep the loss and retransmission pressure low during and after movement.
-  \item \textbf{Low and bounded overhead:} any additional traffic (e.g., flooded Interests/Data) and state (e.g., temporary entries) should be bounded and short-lived.
-  \item \textbf{Graceful fallback:} when fast recovery is not possible (e.g., misconfiguration or partial deployment), behaviour should degrade to the baseline rather than fail catastrophically.
-\end{enumerate}
+PSync disseminates information about available advertisement versions \cite{zhang:2017:psync}. A router that learns of a newer version retrieves and validates the signed advertisement before installing it. The Sync Interest lifetime influences the timing of these synchronisation exchanges and can therefore affect how quickly updated LSAs are disseminated.
+
+When a router has installed updated link-state information, NLSR can schedule a route calculation from that local database. The routing-calculation delay is how long a scheduled calculation waits before it runs. The calculation updates the routing information base, and the forwarder then installs the resulting next hops in the FIB. Until that installation completes, the updated link-state information does not change the Interest packets that the forwarder sends. Chapter~\ref{c:performance_evaluation} defines the FIB-installation measurements used when the thesis compares service-path and network-wide convergence.
+
+The four parameters varied in the baseline act on different parts of this sequence. The Hello interval sets how often neighbours are verified. The Adj-LSA build delay and the routing-calculation delay determine how long those scheduled steps wait after they have been triggered. The Sync Interest lifetime influences how quickly the resulting advertisements spread. Shortening the parameters can move the corresponding steps earlier. It leaves the sequence itself in place, and the forwarders still require an updated FIB entry before they forward towards the new attachment.
+
+The baseline varies these four parameters together: the Hello interval, the Adj-LSA build delay, the routing-calculation delay and the Sync Interest lifetime. The default values are the reference native configuration. The remaining profiles reduce those values, as listed in Section~\ref{sec:problem:baseline_methodology}, so that the experiment can show the recovery obtained from a more aggressive native configuration and the sustained control traffic that configuration produces.
+
+This is the producer mobility problem studied in the thesis. A producer changes its attachment point inside the domain while consumers continue to request a stable name. The question is how the network can rapidly restore producer reachability and the ongoing Interest--Data exchange after the movement, without waiting for ordinary routing convergence, while limiting the additional network overhead.
 
 %==============================================================================
 
-\section{Metrics}
+\section{Baseline Experimental Methodology}
+\label{sec:problem:baseline_methodology}
+
+The native baseline is emulated in Mini-NDN 0.7.0 \cite{minindn:2024:v070}, a Mininet-based NDN emulator \cite{lantz:2010:mininet}. The topology is a three-layer access network with nine relay nodes: one core, two aggregation nodes (agg1 and agg2), and six access nodes (acc1--acc6). Each relay runs NFD and NLSR. The consumer remains attached to acc1. The producer is initially attached to acc2, the neighbouring access node, and then moves from one access node to the next. The links are 1~Gbps with 1~ms delay between the core and each aggregation node, 500~Mbps with 5~ms delay between each aggregation node and its access nodes, and 100~Mbps with 5~ms delay on the links that attach the consumer and the producer.
+
+The workload is a continuously generated, delay-sensitive stream of synthetic live-media requests. The consumer requests one-segment frames at intervals of 20~ms, sets MustBeFresh on those Interest packets, and keeps a small look-ahead of outstanding Interest packets, adapting the request window to the measured round-trip time. The producer continues to serve the stream at its current attachment.
+
+The attachment sequence is acc2--acc3--acc4--acc5--acc6--acc5--acc4--acc3--acc2. Returning to acc2 completes one round trip and produces eight hand-offs. The interval between consecutive hand-offs is \(90 + U(0,60)\)~s, where \(U(0,60)\) is a uniform draw from 0 to 60~s, so the realised intervals lie between 90 and 150~s. Each run draws its own intervals. Configurations share the sequence and the interval distribution. They do not share a paired schedule.
+
+Each run starts NFD on all nodes and prepares the producer's mobility faces. The producer links to acc3--acc6 are then disabled, leaving acc2 as the only active attachment. NLSR is started after that and is given 30~s for the initial convergence. The consumer and producer applications are launched next. A further interval from the same distribution elapses before the first hand-off. Packet captures are retained at the consumer, the producer and every relay, together with the NLSR and NFD logs and the hand-off records.
+
+A configuration is repeated in five independent runs. The eight hand-offs in one run are eight observations from that run. Five runs give 40 hand-off observations for each configuration, and the five native profiles give 200 baseline hand-offs in total.
+
+Table~\ref{tab:baseline_configurations} reports the configured values of the four parameters. G0 is the default NLSR and PSync timing, and it is the native reference for the later comparison with OptoFlood. G1--G4 reduce the four parameters together, in the steps shown in the table.
+
+\begin{table}
+    \centering
+    \caption{Configured native NLSR and PSync timing profiles.}
+    \label{tab:baseline_configurations}
+    \begin{tabular}{lcccc}
+        \hline
+        Config. & Hello & Adj-LSA & Route calc. & Sync lifetime \\
+        \hline
+        G0 & 60~s & 10~s & 15~s & 60~s \\
+        G1 & 54~s & 9~s & 14~s & 54~s \\
+        G2 & 48~s & 8~s & 12~s & 48~s \\
+        G3 & 42~s & 7~s & 10~s & 42~s \\
+        G4 & 36~s & 6~s & 9~s & 36~s \\
+        \hline
+    \end{tabular}
+\end{table}
+
+%==============================================================================
+
+\section{Evaluation Metrics}
 \label{sec:problem:metrics}
 
-We define a mobility event time as $t_m$. Let $t_s$ be the time when the consumer resumes receiving Data \emph{continuously} (i.e., sustained delivery rather than a single sporadic Data). Using these, we define the following.
+Each mobility event begins at a hand-off. For every hand-off except the last, the event interval is \([t_i, t_{i+1})\). The final event ends at the end of the packet capture. Three quantities are defined on that interval for the baseline. Recovery flooding volume and the FIB-convergence times are defined in Chapter~\ref{c:performance_evaluation}, where the thesis compares OptoFlood with this native reference.
 
-\subsection{Continuity and performance}
-\label{sec:problem:metrics:continuity_and_performance}
+\subsection{Service recovery time}
+\label{sec:problem:metrics:srt}
 
-\textbf{Recovery time (duration of the outage).}
+Service recovery time (SRT) measures restoration of the request path. It is the time from the hand-off until the producer, at its new attachment, receives the first normal-content Interest packet that the consumer issued after the hand-off. The consumer transmission and the producer receipt are matched by content name. The endpoint is the first qualifying post-handoff request at the new attachment. It is not the time at which the consumer next receives a Data packet, and it is not the time at which a route is installed in the FIB.
+
+If no qualifying Interest packet reaches the producer before the event boundary, the observation is right-censored at the length of the event. That censoring bound is not an observed recovery duration, and it is excluded from the numerical box statistics. When a qualifying Interest packet does arrive, the observed recovery time is
 \begin{equation}
-  T_{\mathrm{rec}} = t_s - t_m.
+  T_{\mathrm{SRT}} = t_{\mathrm{recv}} - t_i,
 \end{equation}
+where \(t_{\mathrm{recv}}\) is the producer receipt time of that Interest packet.
 
-\textbf{Interest satisfaction ratio.}
-Over an interval $[t_1,t_2]$, let $N_I$ be the number of Interests emitted (including retransmissions) and $N_D$ the number of Data received by the consumer:
+\subsection{Content loss fraction}
+\label{sec:problem:metrics:clf}
+
+Content loss fraction (CLF) summarises delivery of the live-media frames over the whole mobility event. The nominal number of frame opportunities is the event duration divided by the 20~ms request interval,
 \begin{equation}
-  R_{\mathrm{sat}} = \frac{N_D}{N_I}.
+  N_{\mathrm{nom}} = \frac{T_{\mathrm{event}}}{0.020}.
 \end{equation}
-This captures both the disruption and the retransmission pressure.
-
-\textbf{Good performance.}
-We measure application-visible throughput as payload bytes of Data delivered per second at the consumer. For streaming-like workloads, we additionally report time-series goodput to show stability after recovery.
-
-\subsection{Overhead}
-\label{sec:problem:metrics:overhead}
-
-\textbf{Flooding overhead.}
-We quantify overhead as the excess number of packets/bytes forwarded relative to baseline, separated by packet type:
+A delivered frame is a distinct normal live-stream frame received by the consumer during the event. Repeated copies of the same frame count once. Guard, meta, NLSR and management traffic are excluded. If \(N_{\mathrm{del}}\) is the number of delivered frames,
 \begin{equation}
-  O_X = \frac{\mathrm{bytes\_fwd}_X - \mathrm{bytes\_fwd}^{\mathrm{base}}_X}{\mathrm{bytes\_fwd}^{\mathrm{base}}_X}, \quad X \in \{\mathrm{Interest},\mathrm{Data}\}.
+  \mathrm{CLF} = 1 - \frac{N_{\mathrm{del}}}{N_{\mathrm{nom}}}.
 \end{equation}
-In the prototype, flooding is explicitly bounded by hop limits and de-duplication; thus overhead should manifest as short bursts around mobility events rather than sustained increases. 
+CLF is the shortfall against the nominal frame rate of this workload. It is not a count of lost packets on a link, an Interest satisfaction ratio, or a playback-deadline failure.
 
-\textbf{Control-plane overhead (when applicable).}
-When a mechanism interacts with routing (e.g., short-lived routing hints), we report the number of control messages and the duration for which the temporary routing state remains installed.
+\subsection{NLSR control rate}
+\label{sec:problem:metrics:nlsr}
 
-\subsection{State and Safety Indicators}
-\label{sec:problem:metrics:state_and_safety_indicators}
-
-\textbf{Temporary state footprint.} We measure the number of temporary forwarding entries (e.g., TFIB size over time) and their lifetimes. A desirable property is fast decay after the mobility transient; in our prototype, TFIB is explicitly short-lived (second-scale) and refreshed only by use. 
-
-\textbf{Duplication effectiveness.} We report the observed rate of duplicates suppressed by per-packet identifiers/caches (for both Data and Interest flooding), since duplication directly drives overhead and potential instability. 
+\(B_{\mathrm{NLSR}}\) is the total network-wide sender-egress NLSR bytes during the event. The NLSR control rate is that total divided by the event duration. In bytes per second,
+\begin{equation}
+  R_{\mathrm{NLSR}} = \frac{B_{\mathrm{NLSR}}}{T_{\mathrm{event}}}.
+\end{equation}
+The baseline profiles vary NLSR and PSync timing parameters, allowing the associated routing-control traffic to be compared across configurations.
 
 %==============================================================================
 
-\section{Summary}
+\section{Baseline Results and Analysis}
+\label{sec:problem:baseline_results}
+
+Figures~\ref{fig:baseline_service_recovery_time}--\ref{fig:baseline_nlsr_control_rate} summarise the three metrics for G0--G4. Each box contains the 40 hand-off observations from five independent runs. Across the five profiles there are 200 baseline hand-offs. All 200 have an observed SRT, so the baseline box plots do not include a censored recovery time.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.92\linewidth]{\floodingresults/baseline_service_recovery_time.pdf}
+    \caption{Service recovery time for the native profiles. Each box contains 40 hand-off observations from five independent runs.}
+    \label{fig:baseline_service_recovery_time}
+\end{figure}
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.92\linewidth]{\floodingresults/baseline_content_loss_fraction.pdf}
+    \caption{Content loss fraction for the native profiles, using the same observations as Figure~\ref{fig:baseline_service_recovery_time}.}
+    \label{fig:baseline_content_loss_fraction}
+\end{figure}
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.92\linewidth]{\floodingresults/baseline_nlsr_control_rate.pdf}
+    \caption{NLSR control rate for the native profiles. The vertical axis is logarithmic.}
+    \label{fig:baseline_nlsr_control_rate}
+\end{figure}
+
+The median SRT is approximately 52~s under G0 and 28~s under G4. G1 has a slightly higher median, approximately 54~s. The median CLF is approximately 0.40 for G0 and 0.22 for G4, with a small increase under G1. More aggressive timer settings generally increase the sustained NLSR control traffic. Recovery remains on the order of tens of seconds in every profile included in the study.
+
+These recovery delays reflect the time required for native routing to establish usable forwarding paths after producer movement. A hand-off leaves the existing FIB in place. Hello verification, Adj-LSA construction, synchronisation and route calculation can be started earlier by reducing their parameters, but the request path still waits until some updated forwarding state is installed. Even under G4, the most aggressive profile, the median recovery time remains on the order of tens of seconds, well above the 20~ms frame interval.
+
+The G1 medians show that this shortening is not uniform. Moving from G0 to G1 reduces all four parameters, yet both the median SRT and the median CLF are slightly higher under G1. A modest tightening of the native timers is therefore not a uniform improvement on G0.
+
+The lower median SRT and CLF under G4 are accompanied by higher sustained NLSR control traffic. Eight of the forty observations in each box come from one run, so the spread mixes hand-offs within a run with variation across the five independent runs.
+
+%==============================================================================
+
+\section{Summary and Design Requirements}
 \label{sec:problem:summary}
 
-Producer mobility in NDN creates a mismatch between stable naming at the application layer and time-varying attachment points at the network edge. Under a routing-driven baseline, the resulting disruption is dominated by control-plane convergence. This thesis therefore seeks mechanisms that provide rapid, bounded, and safe continuity during the convergence window, evaluated by recovery time, reliability, overhead, and temporary state behaviour.
+Under native NDN forwarding and NLSR, service recovery after a producer hand-off remains on the order of tens of seconds in this workload. More aggressive Hello, Adj-LSA, synchronisation and route-calculation settings shorten some of the reported medians, but they do not remove the disruption, and they generally increase NLSR control traffic.
+
+These observations motivate three properties in a mobility design: recovery of service while ordinary routing is still converging, faster routing convergence than the default timers provide, and bounded recovery and routing-control overhead. Chapter~\ref{c:optoflood} presents a design aimed at these properties. The comparison with G0, including recovery flooding volume and FIB-installation time, is reported in Chapter~\ref{c:performance_evaluation}.
