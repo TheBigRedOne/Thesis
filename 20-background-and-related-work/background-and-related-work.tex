@@ -1,105 +1,95 @@
 \chapter{Background and Related Work}
 \label{c:background}
 
-This chapter revisits the fundamentals of Named Data Networking (NDN), with an emphasis on the forwarding plane state that underpins NDN's data delivery semantics and, at the same time, shapes its mobility behaviour. We then summarise the baseline routing and producer mobility behaviour in our evaluation environment and finally review related work in ICN and IP mobility.
+This chapter introduces the NDN communication model, the forwarding and routing state on which delivery depends, and the main approaches that have been proposed for producer mobility. The concrete hand-off failure sequence, the native NLSR timing profiles, and the baseline measurements are developed in Chapter~\ref{c:problem}.
 
 %==============================================================================
 
-\section{Introdcution to NDN}
+\section{Named Data Networking Fundamentals}
+\label{sec:background:ndn}
+
+Named Data Networking retrieves named content rather than addressing a host \cite{jacobson:2009:named-content,zhang:2014:ndn}. A consumer issues an Interest packet that names the requested data. A node that can supply a matching Data packet returns it. The Data packet carries the content and a signature that supports verification under an appropriate trust policy.
+
+Names are hierarchical. A name prefix identifies a collection of data, and a longer name identifies an individual object within that collection. A producer is the node that originates data under a prefix. A consumer is a node that requests it. The same prefix can be served from different points of attachment over time. Reachability in NDN is therefore reachability of named content, not of a stable host address.
+
+An in-network cache can satisfy a matching Interest packet when a usable Data packet is already stored.
+
+%==============================================================================
+
+\section{Forwarding and Routing in NDN}
+\label{sec:background:forwarding_routing}
+
+\subsection{Stateful Forwarding}
+\label{sec:background:stateful_forwarding}
+
+NDN forwarders maintain several data structures for name-based forwarding and Data delivery \cite{yi:2013:stateful-forwarding}. The Content Store (CS), Pending Interest Table (PIT), and Forwarding Information Base (FIB) serve distinct roles.
+
+The Content Store holds Data packets. On an Interest packet, the forwarder looks for a usable cached copy and may return it immediately. Otherwise the Interest packet continues.
+
+The Pending Interest Table records Interest packets that have been forwarded and not yet satisfied. An entry stores the name and the downstream faces from which the request arrived. When the matching Data packet returns, the forwarder sends it on those faces and then removes or updates the entry. Interests for the same name may be aggregated into an existing PIT entry, avoiding redundant upstream forwarding.
+
+The Forwarding Information Base maps name prefixes to next-hop faces. If the Content Store and the Pending Interest Table do not satisfy an Interest packet, the forwarder selects a next hop with a longest-prefix match and the configured forwarding strategy \cite{zhang:2014:ndn}. The strategy decides which of the available faces to use and how to react when a face fails. Data packets do not consult the FIB for the reverse path. They follow the Pending Interest Table state created by the Interest packets.
+
+\subsection{Routing and NLSR}
+\label{sec:background:routing_nlsr}
 \label{sec:background:introdcution_to_ndn}
 
-NDN is an information-centric network architecture that names \emph{data} rather than \emph{hosts} and retrieves content by name through a request--response exchange.
+The FIB is populated from routing. In the deployments considered in this thesis, that routing protocol is the Named-data Link State Routing protocol (NLSR) \cite{hoque:2013:nlsr}. NLSR routers form adjacencies with configured neighbours. They advertise local adjacency state in adjacency link-state advertisements (Adj-LSAs) and name-prefix reachability in Name-LSAs. A router validates received advertisements and stores them in its link-state database. From that database it calculates routes and installs the resulting next hops.
 
-A consumer issues an \emph{Interest} for a name, and the network returns a matching \emph{Data} packet that carries both the content and a signature, enabling data-centric security and caching in the network \cite{jacobson:2009:named-content,zhang:2014:ndn}.
+Two tables are involved in that last step. The Routing Information Base holds the routes computed by NLSR. The FIB holds the next hops that the forwarder uses for Interest packets. An update in the link-state database changes packet forwarding only after the corresponding next hop has been installed in the FIB.
 
-Forwarding decisions are made based on name prefixes rather than IP addresses, and routers may satisfy cache Interests, reducing load on producers, and improving performance \cite{zhang:2014:ndn,xylomenos:2014:icn-survey}.
-
-In a typical NDN deployment, consumers and producers attach to edge routers, while the network core forwards Interests towards the best-known name prefix routes.
-
-Although the architecture is agnostic to the routing protocol, many experimental deployments use a link-state approach where name prefixes are advertised and shortest paths are computed, analogous to IP link-state routing, but operating on name reachability rather than address reachability \cite{hoque:2013:nlsr}.
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{figures/NDN_Structure.pdf}
-    \caption{NDN Structure}
-    \label{fig:NDN_Structure}
-\end{figure}
-
-\subsection{Forwarding Plane and State}
-A distinguishing property of NDN is \emph{stateful forwarding}. Routers maintain the forwarding state for outstanding Interests, which enables reverse-path Data delivery without requiring end-host addresses \cite{yi:2013:stateful-forwarding}.
-
-In terms of concreteness, NDN forwarding is based on three major components.
-
-\begin{enumerate}
-    \item \textbf{Content Store (CS).} The CS is an in-network cache. When an Interest arrives, the router may return cached Data immediately if a matching Data is found, without forwarding the Interest further. CS behaviour is typically policy-driven (e.g., LRU-like replacement) and affects both performance and traffic locality.
-    \item \textbf{Pending Interest Table (PIT).} The PIT tracks Interests that have been forwarded upstream but not yet satisfied. Each PIT entry records the name (and selectors) along with the set of downstream faces that expressed the Interest. When the corresponding Data return, the router forwards it to all recorded downstream faces and removes (or updates) the PIT entry. The PIT also enables Interest aggregation: if multiple downstream consumers request the same name while an upstream request is pending, the router can suppress duplicate upstream forwarding and simply add downstream faces to the PIT entry.
-    \item \textbf{Forwarding Information Base (FIB).} The FIB maps name prefixes to next hops. Upon an Interest miss in CS and PIT, the router performs a longest-prefix match over the name to select outgoing faces, following the configured forwarding strategy. In contrast to IP, where reverse-path delivery is derived from the source address and routing table symmetry, NDN leverages PIT state to ensure Data flows back to requesting consumers. Stateful forwarding provides both benefits and challenges. On the one hand, the PIT state supports multipath retrieval, multicast-like delivery to multiple consumers, and robustness to certain link failures \cite{yi:2013:stateful-forwarding}. On the other hand, the PIT state introduces new failure and attack surfaces (e.g., Interest flooding) and couples data delivery to the temporal correctness of the forwarding state \cite{afanasyev:2013:interest-flooding}. This coupling is central to producer mobility: when a producer changes its attachment point, the network's FIB and routing state may temporarily point to an obsolete location, and Interests can be forwarded along invalid paths until routing converges.
-\end{enumerate}
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{figures/NDN_Packets_Processing_Flow.pdf}
-    \caption{NDN Packets Processing Flow}
-    \label{fig:NDN_Packets_Processing_Flow}
-\end{figure}
-
-\subsection{Baseline Routing}
-In our evaluation environment, the name-based routing of the baseline is provided by the Named-data Link State Routing protocol (NLSR) \cite{hoque:2013:nlsr}. Routers form adjacencies with neighbours, disseminate link-state information, and compute routes for name prefixes. A producer advertises the name prefix it serves, and the computed routes are installed into the local RIB/FIB so that Interests for that prefix are forwarded along the shortest path.
-
-This baseline resembles IP link-state routing in spirit, but differs in two important ways. First, reachability is expressed over \emph{name prefixes} rather than addresses. Second, forwarding correctness for a particular name depends not only on FIB convergence, but also on PIT dynamics and the forwarding strategy's handling of failures (e.g., when no usable next hop exists).
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{figures/NLSR_Workflow.pdf}
-    \caption{NLSR Workflow}
-    \label{fig:NLSR_Workflow}
-\end{figure}
-
-\subsection{Producer Move Behaviours}
-Producer mobility in NDN can be broadly classified into \emph{micro-mobility} (movement within a routing domain or access region) and \emph{macro-mobility} (movement across domains). This thesis focuses on micro-mobility, where attachment changes are frequent and the recovery target is tens of microseconds continuity.
-
-In baseline routing, producer mobility triggers a control-plane and data-plane mismatch period. After a producer moves, previously valid FIB entries may still forward Interests towards the old attachment point. Unless alternative paths or cached content exist, these Interests will time out or be NACKed, and the consumer must retransmit.
-
-Service continuity is therefore bounded by: (i) the routing protocol's detection of topology/prefix changes, (ii) propagation and processing delays of routing updates, and (iii) the consumer's retransmission behaviour. The net effect is that, without dedicated mobility support, producer mobility can manifest as a visible service interruption even in small topologies.
-
-In our testbed workflow (Mini-NDN with NFD and NLSR), routing and forwarding logs, PCAP trace and FIB snapshots are collected around mobility events to characterise baseline behaviour and provide a reference point for OptoFlood’s improvements. This instrumentation allows us to attribute interruptions to forwarding failures (e.g., lack of a usable next hop) versus delayed routing convergence.
+NLSR uses PSync to learn which advertisement versions are available and then retrieves the signed advertisements themselves \cite{zhang:2017:psync}. PSync therefore sits on the path from a newly constructed advertisement to the route calculation at other routers. Chapter~\ref{c:problem} describes how neighbour verification, advertisement construction, synchronisation, calculation, and FIB installation interact after a producer moves, and it measures that process.
 
 %==============================================================================
 
-\section{Producer Mobility in NDN}
-\label{sec:backgrpund:producer_mobility_in_ndn}
+\section{Mobility in NDN}
+\label{sec:background:mobility}
 
-We review previous work from two perspectives: (i) mobility support and forwarding resilience in ICN/NDN, and (ii) host-centric mobility in IP networks.
+Consumer mobility fits the request model directly. A consumer that attaches to a new router issues its Interest packets from that router. The network builds new Pending Interest Table state from those requests. The consumer does not need the previous attachment to remain reachable.
 
-\subsection{ICN/NDN surveys and Mobility Problem Space}
-The ICN has been extensively surveyed, including discussions of naming, routing, forwarding, caching, and security trade-offs \cite{trossen:2012:icn-internet,xylomenos:2014:icn-survey,feng:2016:survey}.
+Producer mobility is different. The content name stays the same when the producer changes access routers, but the forwarding and routing state that previously led to the producer was learned at the old attachment. Receivers can still name the content. The network has to obtain a next hop toward the attachment that now serves it.
 
-Within this landscape, mobility is repeatedly identified as a practical challenge: while receiver mobility is often naturally handled by re-expressing Interests from the new location, \emph{producer mobility} is harder because the network must discover and re-establish reachability to the producer’s current attachment point \cite{tyson:2012:mobility-survey,zhang:2016:mobility-survey}.
+The scope of that change may be inside one administrative domain or across domains. Intra-domain, or micro-mobility, movement stays among access routers that share a routing system. Inter-domain movement crosses administrative boundaries and therefore also crosses routing domains. This thesis studies intra-domain producer movement. The mechanisms reviewed in Section~\ref{sec:background:related_work} differ in where they store the producer's current reachability and in whether they update forwarding state, routing state, or both. The packet-level consequences of one hand-off under native forwarding are set out in Chapter~\ref{c:problem}.
 
-\subsection{Producer Mobility Mechanisms in NDN}
-A family of NDN mobility mechanisms attempts to provide fast producer reachability updates.
-
-KITE proposes a rendezvous-based approach in which the producer updates a tracker, and consumers retrieve content by first reaching that stable rendezvous and then being redirected or guided \cite{zhang:2018:kite}.
-
-MAP-Me targets fast micro-mobility by propagating updates in the data plane, enabling routers to adjust forwarding state more quickly than pure control-plane convergence \cite{auge:2016:map-me,auge:2018:map-me}.
-
-More broadly, recent systematic reviews categorise ICN mobility solutions by their anchoring strategy, update dissemination, and reliance on routing versus forwarding-plane mechanisms \cite{abrar:2023:systematic}.
-
-These works inform the design space explored in this thesis: whether to rely on (or accelerate) routing convergence or to introduce limited-scope forwarding mechanisms that bridge the mismatch period.
-
-\subsection{Forwarding Robustness and Flooding Control}
-Flooding and controlled broadcast have been considered both as a resilience technique and as a risk factor in NDN. Interest flooding has been studied as an attack and as a stressor in stateful forwarding, motivating rate limiting, suppression, and careful forwarding strategy design \cite{afanasyev:2013:interest-flooding}. For mobility, limited-scope dissemination can serve as a rapid, local recovery mechanism, provided that the scope is bounded and duplicates are suppressed, a theme that directly motivates the controllable mechanisms developed later in this thesis.
-
-\subsection{Mobility in IP networks}
-In IP, mobility is traditionally addressed by separating identity from location and providing a mechanism to route packets to a moving node. Mobile IPv6 (MIPv6) introduces a home agent and care-of addresses to maintain reachability as the node changes networks \cite{johnson:2004:mipv6}. Proxy Mobile IPv6 (PMIPv6) transforms mobility management into the network, reducing the changes required at the mobile node \cite{gundavelli:2008:pmipv6}. Although these approaches are mature, they operate in an address-centric paradigm and generally provide host reachability rather than name-based data retrieval.
-
-The comparison of IP and NDN highlights a key difference: NDN’s data retrieval and caching on the network change the semantics of “reachability,” but producer mobility still demands timely updates of the forwarding state. This parallel motivates the thesis approach of using a fast bounded recovery mechanism to complement (rather than replace) baseline routing.
+In IP, Mobile IPv6 keeps a home agent and a care-of address so that packets for a host identifier can be sent to the host's current location \cite{johnson:2004:mipv6}. Proxy Mobile IPv6 moves that management into the network, so the mobile host need not run the protocol \cite{gundavelli:2008:pmipv6}. Both provide reachability of an address. Producer mobility in NDN asks for reachability of a name whose origin has changed attachment, using the forwarding state described in Section~\ref{sec:background:stateful_forwarding}.
 
 %==============================================================================
 
-\section{Summary}
+\section{Related Work on Producer Mobility}
+\label{sec:background:related_work}
+
+Mobility surveys treat producer movement as a distinct problem from receiver movement, because the network must find the current source of a stable name \cite{tyson:2012:mobility-survey,zhang:2016:mobility-survey,feng:2016:survey}. Later reviews group proposals by where mobility state is kept and by whether updates travel through routing, through forwarding, or through a rendezvous \cite{abrar:2023:systematic}. The schemes below are representatives of those choices. A design can combine more than one of them.
+
+\subsection{Rendezvous and Trace-Based Mobility}
+\label{sec:background:kite}
+
+KITE supports a mobile producer by building a forwarding trace from a reachable rendezvous server to the producer's current attachment \cite{zhang:2018:kite}. The description here follows that 2018 design. The rendezvous announces a routing prefix, so the routing system can deliver packets to it. The mobile producer and the rendezvous authenticate one another. After attaching, the producer sends a signed Trace Interest, named with a trace tag, toward the rendezvous. The rendezvous checks the Interest packet and returns a signed Trace Data packet along the same path.
+
+The Trace Data packet follows the reverse path established by the Trace Interest, while intermediate forwarders install or refresh a FIB entry for the producer's data prefix, using the face on which the Trace Interest arrived as the next hop. The resulting trace consists of soft-state FIB entries that direct Interest packets from the rendezvous towards the producer. A consumer Interest packet for the data prefix is forwarded toward the rendezvous by ordinary routing until it meets a trace entry. From that router, longest-prefix match follows the trace to the producer. The Interest packet may meet the trace at the rendezvous or at an earlier router on the path.
+
+The producer chooses how long each trace next hop remains installed and refreshes the trace by sending further Trace Interests. A longer lifetime reduces how often the producer must refresh a stationary trace. It also leaves an old trace in place for longer after a move, so an Interest packet can still be forwarded toward a previous attachment. The rendezvous remains part of the architecture because it originates the routing prefix and answers the Trace Interest.
+
+\subsection{Anchorless Forwarding Updates}
+\label{sec:background:mapme}
+
+MAP-Me manages a mobile producer by updating name-based forwarding state, without a stable home address or rendezvous \cite{auge:2018:map-me}. The same design appears earlier as a preprint \cite{auge:2016:map-me}. The journal article is the description used here. It relies on forwarding entries that routing, or a previous mobility update, has already installed for the producer's prefix. The article separates an update-only mechanism, MAP-Me-IU, from the full design.
+
+In MAP-Me-IU, the producer sends an Interest Update named with the prefix it serves after attaching at a new point of access. Routers forward that update according to the FIB state they already hold, which still points toward a previous location. As the update progresses, routers update the FIB with the ingress face of the update. The forwarding tree rooted at the old attachment is thereby re-rooted at the new one. Propagation stops when the update reaches a previous location that has no further next hop.
+
+An Interest Update takes time to propagate, and consumer Interest packets can still arrive at a previous point of access before the new next hops are in place. The full MAP-Me design complements the update with an Interest Notification and scoped discovery. The notification is left at the first-hop router and is not propagated further. A consumer Interest packet that reaches a point of access with no valid next hop can then be forwarded, within a limited scope, along notifications left on the producer's recent path.
+
+Interest Updates and Interest Notifications carry sequence numbers. The numbers order mobility signalling and keep outdated information from overwriting newer forwarding state. Consumer Interest packets are forwarded on the next hops stored in the FIB. MAP-Me also keeps temporary state, which the article calls a TFIB, for the mobility signalling itself. That state supports retransmission of updates that have not yet been acknowledged, and it retains notification information used by discovery when an ordinary next hop is no longer available. OptoFlood uses the same term for a temporary forwarding table that guides application Interest packets during recovery, as described in Chapter~\ref{c:optoflood}.
+
+\subsection{Adaptive Routing and Forwarding Recovery}
+\label{sec:background:afirm}
+
+AFIRM addresses producer mobility in NDN/IoT networks through adaptive routing and forwarding \cite{meddeb:2018:afirm}. It combines forwarding-information construction with link recovery after producer movement, updating forwarding state to restore request paths.
+
+%==============================================================================
+
+\section{Summary and Research Gap}
 \label{sec:background:summary}
 
-This chapter established the architectural and stateful-forwarding foundations of NDN, described why producer mobility stresses baseline routing-based reachability, and positioned our work within prior ICN/IP mobility research.
-The next chapter formalises the producer mobility problem addressed in this thesis and defines the target operating conditions and evaluation criteria.
+The reviewed approaches maintain producer reachability through different forms of forwarding and routing state. KITE uses rendezvous-based traces, MAP-Me updates forwarding state without relying on global routing convergence, and AFIRM combines adaptive routing and forwarding recovery.
 
+In the NLSR-based environment studied in this thesis, the starting point is to establish how native forwarding and routing respond to producer movement. Chapter~\ref{c:problem} characterises that behaviour and its associated recovery and control-plane costs.
