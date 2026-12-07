@@ -1,254 +1,131 @@
 \chapter{OptoFlood: Design and Implementation}
 \label{c:optoflood}
 
-This chapter presents the design of \emph{OptoFlood}, a data-plane mechanism that restores producer reachability under micro-mobility by building a short-lived bidirectional path using controllable flooding.
-OptoFlood is designed to (i) recover forwarding quickly without waiting for global routing convergence, (ii) bound the scope and cost of flooding, and (iii) remain compatible with baseline NDN forwarding behaviour when the OptoFlood markings are absent.
+This chapter presents the design and implementation of OptoFlood. Chapter~\ref{c:problem} identifies three requirements for intra-domain producer movement under native NDN forwarding and NLSR. Service should resume while ordinary routing is still converging. Formal routing state should be installed sooner than under the default control timers. The additional recovery and routing-control traffic should remain bounded. OptoFlood addresses these requirements with three complementary mechanisms that can operate at the same time.
 
 %==============================================================================
 
-\section{Design}
-\label{sec:optoflood:design}
+\section{Design Overview}
+\label{sec:optoflood:overview}
 
-OptoFlood targets \emph{micro-mobility}: a producer changes its point of attachment within a domain where the routing system is eventually consistent but may converge slowly (e.g., link-state updates with periodic control timers).
+Immediate Service Recovery (ISR) restores delivery of Data packets that answer Interest packets pending across a hand-off, and it installs a temporary producer-facing direction for subsequent Interest packets. Service-Prioritised Routing Convergence (SPRC) uses the path taken by that application traffic to make an updated adjacency advertisement available first along the branches that carry the service. Event-Driven Routing Convergence (EDRC) starts the existing NLSR neighbour verification, advertisement, synchronisation and route calculation from the mobility event, so that those steps need not wait for the next periodic timer.
 
-The design is driven by three goals:
+The three mechanisms can operate concurrently after a hand-off. Temporary forwarding can carry application traffic while NLSR is still verifying neighbours and distributing link state. A router that does not lie on the recovered service path can still run the accelerated NLSR operations.
 
-\begin{itemize}
-  \item \textbf{Continuity:} re-establish Interest--Data exchange quickly after a producer handover, avoiding long stalls caused by stale FIB state.
-  \item \textbf{Controllability:} limit the flooding radius, suppress duplicates, and rate-limit the additional traffic.
-  \item \textbf{Incrementality:} use only local, temporary state; when the baseline routing converges, OptoFlood should retire itself and revert to normal unicast forwarding.
-\end{itemize}
+Two endpoint daemons supply the mobility signals. The producer-side daemon detects the attachment change and prepares recovery at the local forwarder. The consumer-side daemon maintains a Guard Interest as a recovery safeguard. NFD performs the recovery forwarding and holds the temporary direction. NLSR continues to own adjacency state, the link-state database, synchronisation and route installation.
 
-We assume a hop-by-hop forwarding plane with PIT/CS/FIB as in NDN, and a routing plane (e.g., NLSR) that will eventually publish stable routes to the producer prefix. OptoFlood does not require synchronised clocks or topology knowledge at forwarders.
+% Figure: Interaction of ISR, SPRC and EDRC during producer mobility.
 
-\subsection{Overview}
-At a high level, OptoFlood operates in two complementary directions:
+%==============================================================================
 
-\begin{enumerate}
-  \item \textbf{Mobility-marked Data:} when a producer attaches to a new access router, it emits Data packets carrying a mobility marking. Forwarders treat such Data as a signal to \emph{opportunistically} reach consumers even if the FIB is temporarily incorrect. During this process, forwarders also populate a \emph{Temporary FIB (TFIB)} that points back towards the new producer attachment.
-  \item \textbf{Triggered Interest flooding:} when a forwarder cannot make progress with normal forwarding (no usable next hop or a \texttt{NO\_ROUTE} NACK), it locally switches to bounded flooding for that Interest, allowing it to discover the TFIB-assisted reverse path.
-\end{enumerate}
+\section{Immediate Service Recovery}
+\label{sec:optoflood:isr}
 
-These two directions form a short-lived bidirectional path: mobility-marked Data helps "teach" the network the new direction, and bounded Interest flooding helps consumers reach that temporary state. The system is explicitly designed to be self-limiting: once stable FIB routes exist, forwarding follows them, and the temporary state expires.
+\subsection{Recovery Data}
+\label{sec:optoflood:isr:recovery_data}
 
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{figures/NDN_Producer_Mobility_Problem_Solution.pdf}
-    \caption{NDN Producer Mobility Problem Solution}
-    \label{fig:NDN_Producer_Mobility_Problem_Solution}
-\end{figure}
+When the producer changes access router, the producer-side daemon detects the new attachment. It advances the mobility generation and arms the local NFD for the producer's data prefix. Interest packets that arrived before the move may still be pending at that forwarder. Data packets that the producer then generates for those pending names are recovery Data. They carry the current mobility generation. A Data packet that does not answer a qualifying pending Interest is not sent as recovery Data.
 
-\subsection{Packet Markings}
-OptoFlood uses lightweight per-packet markings to identify mobility-related traffic and control flooding.
+The producer's NFD and the relay forwarders apply FIB-guided recovery forwarding to this Data. Recovery forwarding uses eligible point-to-point FIB next hops. It excludes the ingress face, local faces and faces already selected for PIT-based Data delivery. At the same time, any matching Pending Interest Table entry delivers the Data toward the consumer that asked for it. The two actions proceed together. Delivery on a PIT entry does not stop recovery forwarding on the remaining eligible FIB faces. A relay that has no matching PIT entry can still forward the recovery Data and learn a temporary direction from it.
 
-\textbf{Flood Identifier and New Face Sequence}
+Each recovery Data packet is identified so that a forwarder does not process the same packet twice. Forwarding is also rate-limited per producer prefix. Together with the restriction to eligible FIB faces, these controls bound the recovery traffic.
 
-A producer annotates mobility-related Data with:
-\begin{itemize}
-  \item \textbf{FloodId:} an identifier for the deduplication of flooded Data.
-  \item \textbf{NewFaceSeq:} a monotonically increasing sequence that reflects successive attachment events (or, more generally, an ordering token for the latest producer location).
-\end{itemize}
-
-Forwarders use FloodId to suppress duplicates and NewFaceSeq to prefer a fresher temporary state when multiple updates compete.
-
-\textbf{Hop Limit for Bounded Flooding}
-
-OptoFlood bounds flooding using hop limits:
-\begin{itemize}
-  \item \textbf{Interest HopLimit:} OptoFlood uses the native Interest HopLimit field; if an Interest is flooded, the forwarder ensures a default hop limit is present and decrements it hop-by-hop.
-  \item \textbf{Data OptoHopLimit:} for mobility-marked Data that must be forwarded without a usable FIB next hop, OptoFlood uses an experimental link-protocol hop limit field (denoted \texttt{OptoHopLimit}) to bound the blind flooding radius.
-\end{itemize}
-
-Importantly, OptoFlood does \emph{not} flood arbitrarily: hop limits are small constants chosen to confine the additional traffic to the vicinity of the handover.
+% Figure: ISR recovery Data forwarding, PIT delivery, TFIB establishment and subsequent Interest forwarding.
 
 \subsection{Temporary Forwarding State}
+\label{sec:optoflood:isr:tfib}
 
-\textbf{Temporary FIB (TFIB)}
-OptoFlood introduces a \emph{Temporary FIB (TFIB)} at forwarders. A TFIB entry records (conceptually) a mapping from a name prefix to a next hop face that is believed to lead towards the producer's \emph{new} attachment.
-TFIB is \emph{a soft state}: entries expire after a short idle timeout and are refreshed on use.
+The face on which recovery Data arrives from the network is a direction back toward the producer's new attachment. NFD records that face, the data prefix and the mobility generation in a Temporary FIB (TFIB), separate from the FIB. The direction is learned from a remote point-to-point ingress. A local application face does not describe a network path, so it does not become a TFIB next hop.
 
-We deliberately keep TFIB semantics minimal:
-\begin{itemize}
-  \item TFIB is populated only from \emph{point-to-point} ingress faces to avoid amplifying traffic from multi-access links.
-  \item Entries use a short lifetime (seconds) with \emph{a sliding refresh} on hits.
-  \item The TFIB is retired once the stable FIB is considered usable, ensuring that OptoFlood does not permanently override the routing plane.
-\end{itemize}
+While the TFIB entry is active, a later Interest packet for the prefix is forwarded on that face. When another recovery Data packet updates the same prefix, the forwarder compares mobility generations. A higher generation replaces the stored direction. An earlier generation does not overwrite it. After a further hand-off, only recovery Data from the latest generation can move the temporary direction.
 
-\textbf{Deduplication and Rate Control Caches}
+When the FIB entry for the same prefix consistently selects the TFIB face, Interest forwarding returns to the FIB. That agreement is local. It does not establish that every router has installed the new route, and a later routing update may withdraw the next hop or select a different one. The TFIB entry therefore stays available, for a bounded time, as a standby direction. If the FIB becomes unusable or no longer agrees with the temporary direction before that retention ends, forwarding can use the TFIB entry again. When the retention ends, the temporary state is removed and forwarding uses the FIB alone.
 
-To bound overhead, OptoFlood maintains small in-memory caches:
-\begin{itemize}
-  \item \textbf{FloodId cache} for Data deduplication (drop repeats of already forwarded mobility-marked Data).
-  \item \textbf{Interest flooding cache} keyed by (Name, Nonce) with a short TTL to ensure each forwarder floods a given Interest at most once.
-  \item \textbf{Flood rate map} to rate-limit mobility-marked Data forwarding bursts.
-\end{itemize}
+\subsection{Guard Interest and Guard Data}
+\label{sec:optoflood:isr:guard}
 
-\subsection{Forwarding Logic}
-This section describes OptoFlood forwarding behaviour in a forwarder, organised by packet type.
+ISR normally starts from an application Interest that is still pending at the producer. The consumer-side daemon periodically re-expresses a Guard Interest under a dedicated name within the data prefix. This maintains a recovery opportunity when no suitable application Interest remains pending at the producer. The producer-side daemon holds the Guard Interest during normal operation. After a hand-off, it checks whether the held Interest remains pending. If so, it returns empty-payload Guard Data carrying the current mobility generation.
 
-\textbf{Mobility-Marked Data Handling}
-
-When a forwarder receives a Data packet that carries the OptoFlood mobility marking, it applies the following steps:
-
-\paragraph{Step 1: normal delivery takes priority.}
-If the Data satisfies pending PIT entries, it is delivered as usual.
-This also defines a natural ``stop'' for flooding: once the packet reaches the on-path PIT state, further propagation becomes unnecessary.
-
-\paragraph{Step 2: guided forwarding when FIB is usable.}
-If the forwarder has a usable FIB next hop for the Data name prefix, it forwards the Data along that next hop (unicast-guided behaviour) rather than flooding.
-This ensures that OptoFlood does not increase traffic when the routing plane is already correct.
-
-\paragraph{Step 3: one-hop blind flooding when FIB is unusable.}
-If there is no usable FIB in the next hop, the forwarder performs blind flooding in one hop using \texttt{OptoHopLimit} = 1 (decremented in each hop). Flooding is restricted to point-to-point faces and excludes: (i) the ingress face and (ii) faces already satisfied by PIT forwarding decisions. This rule limits the cost and limits the probability of broadcast storms.
-
-\paragraph{Step 4: TFIB update.}
-On receiving mobility-marked Data on a point-to-point ingress, the forwarder updates TFIB for the corresponding prefix, remembering that the ingress direction may lead to the producer.
-TFIB is refreshed on use and expires quickly when idle.
-
-\paragraph{Step 5: deduplication and rate limiting.}
-Before forwarding mobility-marked Data, the forwarder checks the FloodId cache and drops duplicates.
-It also applies a per-prefix or per-flow rate limit to cap the forwarding cost under bursty traffic.
-
-\textbf{Interest Forwarding with TFIB Assistance}
-
-For Interests, OptoFlood adds a TFIB-assisted path selection step \emph{before} falling back to flooding:
-
-\begin{enumerate}
-  \item If TFIB has a matching entry for the Interest name prefix, forward the Interest to the TFIB face.
-  \item If TFIB points back to the ingress face (a potential loop symptom) and the Interest does not carry a hop limit, the forwarder may generate a new Nonce copy and proceed with flooding to escape the loop.
-  \item Otherwise, proceed with the baseline strategy (e.g., FIB-based forwarding) if possible.
-\end{enumerate}
-
-This design makes TFIB the bridge between the data-driven ``learning'' signal (mobility-marked Data) and consumer-driven reachability (Interests).
-
-\textbf{Triggered Interest Flooding}
-
-OptoFlood floods an Interest \emph{only when normal forwarding cannot make progress}.
-Two trigger conditions are used:
-
-\begin{itemize}
-  \item \textbf{No usable next hop:} the forwarder cannot select an outgoing face under the baseline strategy.
-  \item \textbf{\texttt{NO\_ROUTE} NACK:} the forwarder receives a downstream NACK indicating no route.
-\end{itemize}
-
-When triggered, the forwarder performs bounded flooding:
-
-\begin{itemize}
-  \item Ensure that the Interest has a HopLimit (default is a small constant); decrement HopLimit hop-by-hop and stop at zero.
-  \item Flood only to point-to-point faces and never to \texttt{LOCAL} faces.
-  \item Use an (Name, Nonce) cache to ensure that each forwarder floods a given Interest at most once within a short window.
-  \item Refresh the Nonce when initiating flooding to reduce false loop suppression while still allowing downstream NACKs to propagate back for application-level retransmissions.
-\end{itemize}
-
-If an incoming Interest already carries a HopLimit (i.e., it is already in the flooding mode), the forwarder continues the bounded flooding procedure, respecting HopLimit decrement and cache suppression.
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{figures/Interest_Flooding.pdf}
-    \caption{Interest Flooding}
-    \label{fig:Interest Flooding}
-\end{figure}
-
-\subsection{Safety Mechanisms}
-OptoFlood limits both \emph{scope} and \emph{cost} of flooding through several layers of safeguards:
-
-\textbf{Scope Limitation}
-
-\begin{itemize}
-  \item \textbf{Hop limits:} Interest flooding is bounded by native HopLimit; Data blind flooding uses \texttt{OptoHopLimit} and is one-hop by default.
-  \item \textbf{Face restriction:} forwarding during flooding is limited to point-to-point faces and excludes \texttt{LOCAL} faces.
-  \item \textbf{Suppressed faces:} the forwarder avoids sending a flooded packet back to the ingress face or to faces already satisfied by PIT decisions.
-\end{itemize}
-
-\textbf{Cost Control}
-
-\begin{itemize}
-  \item \textbf{Data deduplication:} FloodId cache prevents repeated propagation of the same mobility-marked Data.
-  \item \textbf{Interest deduplication:} (Name, Nonce) cache ensures that an Interest is flooded at most once per forwarder in a short interval.
-  \item \textbf{Rate limiting:} mobility-marked Data forwarding is rate-limited to cap the additional traffic.
-\end{itemize}
-
-\textbf{Soft-State Expiry and Retirement}
-
-TFIB entries expire quickly when idle and are refreshed only on actual use.
-This makes OptoFlood naturally resilient to a stale state and ensures that after routing converges, baseline FIB forwarding dominates, and TFIB disappears.
+Guard Data is forwarded by the same FIB-guided recovery procedure and can install the same TFIB state.
 
 %==============================================================================
 
-\section{Methodology}
-\label{sec:optoflood:methodology}
+\section{Service-Prioritised Routing Convergence}
+\label{sec:optoflood:sprc}
 
-We evaluated OptoFlood in real-time video-based mobility scenarios, representing common live conferencing and streaming applications.
+During ISR, application Interest packets that follow an active TFIB entry identify the faces from which consumers are being served. At each forwarder, NFD records those faces as ServiceBranch state for the data prefix. A returning application Data packet identifies the same consumer-facing faces through the PIT entries it satisfies. Guard Interest and Guard Data do not create ServiceBranch state: they are recovery-control traffic, not a request for the application. The recorded faces are an observation of where the current service runs. They are not a route, and they are not installed as link-state.
 
-We focus on campus micro-mobility with real-time video: a smartphone user walks across a campus network, with the connection handing over between nearby Points of Attachment (PoAs) under the same distribution domain while the video stream remains active. This is a common, real-world scenario that must work effectively with NDN and is sensitive to latency, packet loss, and transient routing disruption.
+After NLSR has constructed and installed an updated Adj-LSA, it sends an availability Interest to each active neighbour. The Interest is a one-hop control message. Its name identifies the advertisement origin, the LSA type, the sequence number and the data-prefix context. The face on which it arrives tells the receiver which neighbour can supply that version. The Interest is satisfied by an empty signed Data packet. That Data packet is not the Adj-LSA. The signed Adj-LSA remains the routing information NLSR installs.
 
-\subsection{Interoperability and Deployment Notes}
-OptoFlood is designed to be incrementally deployable within a domain. Nodes that do not understand OptoFlood markings will simply treat packets as ordinary Interest/Data and will not populate TFIB nor trigger flooding. Within an OptoFlood-enabled region, bounded flooding remains local due to hop limits and face restrictions. In practice, OptoFlood's parameters (default hop limits, cache TTLs, TFIB lifetime, and rate limits) are chosen conservatively to provide continuity benefits under micro-mobility while keeping overhead bounded.
+A router that receives an availability Interest compares the advertised Adj-LSA version with the version installed in its LSDB. If the local copy is missing or older, NLSR retrieves the signed Adj-LSA from the neighbour that sent the announcement. It validates the retrieved advertisement and installs it in the LSDB. Once the advertised version is available locally, NLSR sends corresponding availability Interests along the recorded ServiceBranch faces. This dissemination occurs whether the matching version was already installed or has just been retrieved and validated. An announcement older than the installed version is not forwarded. Routers on the branches that carry the service can therefore obtain the updated Adj-LSA before the same version reaches them through ordinary synchronisation.
 
-\subsection{Applications}
-\paragraph{Producer}
-We implement a typical NDN video producer with our mobility extensions. Generated video Data packets have a freshness period of 10 seconds, permitting caching but preventing stale data from clogging the network, and carry a payload of synthetic data matching the size and timing of video content. The packets are digitally signed to ensure integrity and security. Content prefixes are advertised via NLSR in the usual manner, with the extensions discussed in Section \ref{sec:background:introdcution_to_ndn}.
+The originating NLSR delays ordinary PSync publication of its own updated Adj-LSA for a limited interval \cite{zhang:2017:psync}. Several of its own updates during the interval are coalesced, and the publication carries the latest version it has installed. Other routers then learn of that version through ordinary PSync and retrieve the signed Adj-LSA in the usual way. SPRC changes where the originating router offers the advertisement and when it publishes its own copy. It does not replace validation, the link-state database or the route calculation.
 
-Upon detecting changes in its network attachment point, the producer marks the data packets associated with the mobility event to enable OptoFlood’s to control the flooding and acceleration of convergence. In our deployment, immutable identifiers used for flooding (e.g., Flood-ID and a sequence number for forwarding hints) are carried in signed Data MetaInfo extension TLVs, while hop-by-hop controls (e.g., mobility indication and scoped hop limits) are carried in the LP header and may be updated by intermediate forwarders.
-
-\paragraph{Consumer}
-The consumer issues Interests every 33~ms (30~fps) with freshness and a 6~s lifetime, validates returned Data using a trust schema, and logs basic metrics.
-
-\subsection{Experiment}
-\paragraph{Topology}
-The experiment simulates a handheld UE (e.g., a smartphone) in a campus network, maintaining a real-time video meeting while handing over between nearby Points of Attachment (PoAs) under the same distribution domain. Based on a typical walking speed of approximately 1.5~m/s and a PoA spacing of 60--80~m across roads and buildings, the UE performs a handover roughly every 45--60~seconds. This micro-mobility setting keeps movements local (within two to three hops) and provides a realistic basis for evaluating OptoFlood’s low-latency recovery after producer movements.
-
-The network follows a classic three-layer mobile architecture representative of carrier xHaul deployments:
-\begin{itemize}
-    \item \textbf{Core layer:} One core switch, linking to the distribution layer with 1~Gbps bandwidth and 1~ms latency.
-    \item \textbf{Distribution layer:} Two aggregation switches, each connected to the core and providing 500~Mbps / 1~ms links to their access layer.
-    \item \textbf{Access layer:} Three access switches (PoAs) per aggregation switch, each offering 100~Mbps bandwidth and 10~ms latency to the UE.
-\end{itemize}
-
-\begin{figure}
-    \centering
-    \includegraphics[width=1\linewidth]{40-optoflood-design-and-implementation/Topology.pdf}
-    \caption{Experiment Topology}
-    \label{exp_topo}
-\end{figure}
-
-\paragraph{Experiment Procedure}
-
-The simulations were conducted using Mini-NDN version 0.7.0 and repeated with identical topology, applications, and mobility patterns, with and without OptoFlood enhancements, to ensure that performance differences are attributable solely to the OptoFlood mechanism \cite{lantz:2010:mininet}.
-
-For each run, all network nodes were initialised with NFD and NLSR and allowed to reach a stable routing state (typically within 20~seconds). The consumer and producer applications were then launched simultaneously: the consumer periodically issued Interest packets for video segments, while the producer generated corresponding Data packets in real time, emulating a live video conference scenario.
-
-Producer mobility was simulated by sequentially reattaching the producer node to different access switches (PoAs), with a stable interval between movements chosen to the 120~second hand-off period expected for a walking UE. Each hand-off was implemented by disconnecting from the current PoA and immediately connecting to the next, representing movement across coverage zones under the same distribution domain.
-
-We record packet traces (\texttt{ndndump}) in three places: the consumer, the access switch adjacent to the old PoA, and the access switch adjacent to the new PoA for each hand-off.
-
-The simulation runs as containers on a single host (an AMD EPYC server with 64 cores, 128 threads, 512GB memory, running Debian 12 ``bookworm''), so the clocks are consistent; where cross-node timing is required, we compute relative times from the consumer’s point of view.
+% Figure: SPRC availability Interest propagation and signed Adj-LSA retrieval.
 
 %==============================================================================
 
-\section{Results}
-\label{sec:optoflood:results}
+\section{Event-Driven Routing Convergence}
+\label{sec:optoflood:edrc}
 
-We evaluated OptoFlood using three metrics that capture user-perceived continuity, delivery reliability, and the safety of controlled flooding.
-Metrics are computed for each hand-off, considering the window from 2~s before reattachment to 8~s after; we also report steady-state values outside this window.
+NLSR normally learns neighbour reachability from periodic Hello exchanges \cite{hoque:2013:nlsr}. After the producer attaches to a new access router, EDRC asks the producer-side NLSR to verify the configured neighbours that can be probed, without waiting for the next Hello period. A neighbour becomes reachable when a Hello Data response validates. It becomes unreachable when the existing Hello retries are exhausted. An attachment notification does not itself set either result. A validation failure does not set either result. If a probed neighbour remains inconclusive, EDRC releases its hold and the ordinary Adj-LSA schedule continues from the adjacency state NLSR actually has.
 
-\subsection{Overall throughput.}
-The overall throughput could provide a clear view of the state of communication between the consumer and the producer.
+While the triggered verification is in progress, construction of the producer-side Adj-LSA waits. An early Hello result therefore does not publish an adjacency set that is still changing. When every targeted neighbour has a definitive reachable or unreachable result, NLSR checks the local adjacency state. If that state has changed, NLSR builds the Adj-LSA immediately. The advertisement is the ordinary Adj-LSA, built from validated adjacency state.
 
-\subsection{Service disruption time.}
-We report per-handoff disruption times as a bar plot (baseline vs OptoFlood, side-by-side). We also report the median and the 90th percentile in all handoffs. This shows how quickly communication resumes after reattachment.
+Once that advertisement has been published, EDRC can prompt a PSync exchange instead of waiting for the next scheduled Sync Interest. A router that learns it is missing an advertised version can request the synchronisation promptly. Retrieval, validation and installation of the LSA then follow the ordinary NLSR processing.
 
-\textbf{Unmet-Interest ratio.}
-We computed the ratio within the analysis window for each handoff and showed a paired comparison (baseline vs OptoFlood). We also give the steady-state ratio outside the window as a reference. A lower ratio under OptoFlood indicates that pending Interests around the hand-off are satisfied with fewer retransmissions.
+When an observed adjacency change has settled, the modified NLSR requests an immediate routing calculation. It does not depend on the event-driven verification option. An added adjacency settles only when both endpoint routers advertise the new link. A removal-only change can settle without that reciprocal advertisement. In a mixed update, only the added links require reciprocal advertisement. The calculation is the ordinary NLSR calculation. Its next hops are installed through the ordinary forwarding update. Route calculation uses validated NLSR link-state information, independently of TFIB state.
 
-\subsection{Flooding overhead and scope.}
-We plotted the time series of flooded packets per second during the window and gave a small table with the observed hop span (min and max \textit{HopLimit} seen). We check that the configured hop limit is respected and that the flooding stays within the configured bound.
-
-Together, these results demonstrate that mobility introduces a clear disruption under baseline NDN, while OptoFlood reduces the disruption time and unmet requests with bounded, localised flooding.
+% Figure: EDRC neighbour verification, Adj-LSA construction, synchronisation and route calculation.
 
 %==============================================================================
 
-\section{Summary}
-\label{sec:optoflood:summary}
+\section{Implementation Architecture}
+\label{sec:optoflood:implementation}
 
-OptoFlood augments NDN forwarding with (i) mobility markings on Data, (ii) a short-lived TFIB learnt from mobility-marked traffic, and (iii) bounded, trigger-based Interest flooding as a fallback when normal forwarding fails. The resulting mechanism establishes a temporary bidirectional path after handover while keeping flooding local and self-limiting. Chapter~\ref{c:performance_evaluation} evaluates the performance of this design.
+\subsection{Applications and Endpoint Daemons}
+\label{sec:optoflood:implementation:endpoints}
+
+The consumer application issues Interest packets for named content, and the producer application responds with Data packets.
+
+A separate OptoFlood daemon runs beside NFD at each participating endpoint. On the consumer, the daemon periodically re-expresses one Guard Interest under a reserved name component of the data prefix. One aggregated Guard Interest can then remain pending at the producer. On the producer, the daemon registers that name and holds the Guard Interest without answering it during ordinary operation. It detects the host's attachment change from the local network-link notification.
+
+On that event the producer daemon advances the mobility generation and arms the local NFD for the data prefix. If the held Guard Interest is still pending, it returns one Guard Data packet. The daemon can also pass the attachment event to the local NLSR as a request to probe configured neighbours. NLSR acts on that request only when event-driven verification is enabled. The request does not carry an adjacency result.
+
+\subsection{Forwarding in NFD}
+\label{sec:optoflood:implementation:nfd}
+
+NFD holds the recovery operations that depend on packet state. For a data prefix that the producer daemon has armed, NFD marks Data packets that satisfy the names pending at that moment, and those packets become application recovery Data. Guard Data is recognised from its name and its signed metadata. NFD then forwards recovery Data on the eligible FIB next hops, satisfies any matching PIT entries, and records a TFIB direction from a remote point-to-point ingress.
+
+On a later Interest, an active TFIB entry is used before the forwarding strategy. A standby entry is consulted only when the FIB is missing or no longer selects the same face. NFD also records ServiceBranch faces from application Interest packets sent on the TFIB and from the PIT in-records of returning application Data. Deduplication and the per-prefix rate limit are applied to recovery Data in this forwarder. Unmarked Data packets continue through the standard NFD Data-processing pipeline.
+
+\subsection{Routing in NLSR}
+\label{sec:optoflood:implementation:nlsr}
+
+Separate configuration options govern event-driven neighbour verification, result-driven Adj-LSA construction and service-prioritised availability signalling. These options default to disabled and can be enabled independently.
+
+In this NLSR implementation, a change to an installed Adj-LSA is also observed independently of those options. When the change has settled, NLSR requests route calculation immediately. When the calculation can proceed, the request cancels any pending route-calculation delay. An added adjacency settles only once both endpoints advertise it. A removal-only change settles without that reciprocal advertisement. The resulting routes are installed by the ordinary NLSR forwarding update.
+
+The availability mechanism is implemented by the NLSR corridor component. It emits the availability Interests of Section~\ref{sec:optoflood:sprc} and reads the ServiceBranch faces from NFD. The signed Adj-LSA is still retrieved, validated and stored in the link-state database. ServiceBranch faces and TFIB entries are not written into that database.
+
+\subsection{Packet Representation}
+\label{sec:optoflood:implementation:packets}
+
+The mobility generation is one conceptual value for a hand-off. The packets that carry it do not use identical fields.
+
+Application recovery Data is marked by the producer NFD with hop-by-hop link-protocol fields: a mobility flag and the generation. Guard Data is produced by the producer daemon. It carries the mobility generation and a deduplication identifier in signed Data MetaInfo.
+
+Downstream forwarders recognise Guard Data from that signed metadata. They recognise application recovery Data from the link-protocol flag. When the MetaInfo identifier is absent, they derive a deduplication identifier for the application Data. Intermediate forwarders may update the hop-by-hop fields. They do not modify the signed Data metadata.
+
+The producer daemon arms NFD with a localhost command Interest that names the data prefix. NLSR reads ServiceBranch observations from NFD over the local status interface and exchanges availability Interests with neighbouring NLSR instances. These local interfaces trigger work in NFD and NLSR. They do not themselves install an adjacency or a FIB route.
+
+%==============================================================================
+
+\section{Recovery and Convergence Coordination}
+\label{sec:optoflood:coordination}
+
+ISR, SPRC and EDRC act on different state after the same hand-off. ISR uses pending Interest packets and recovery Data to resume delivery and to record a temporary producer-facing direction. The application traffic on that direction supplies the ServiceBranch faces that SPRC uses to offer the updated Adj-LSA first along the service. EDRC runs on the NLSR control plane of the routers involved in the verification and synchronisation, including routers that have no ServiceBranch entry for the prefix. A router therefore need not have seen recovery Data in order to take part in the accelerated routing operations.
+
+Temporary forwarding and formal routing remain distinct. An active TFIB entry can forward Interest packets while the link-state database and the FIB still describe the previous attachment. Return of Interest forwarding to the FIB means that, at that router, the installed route and the temporary direction agree. It does not mean that service-path or network-wide convergence has completed.
+
+As validated advertisements are installed and route calculation updates the FIB, ordinary forwarding resumes control, with the TFIB entry retained only as bounded standby. Chapter~\ref{c:performance_evaluation} evaluates the resulting service recovery, content delivery and routing behaviour against the native baseline of Chapter~\ref{c:problem}.
